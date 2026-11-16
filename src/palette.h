@@ -30,6 +30,15 @@ extern Uint32 rgb_palette[256], yuv_palette[256];
 
 extern Palette colors; // TODO: get rid of this
 
+#ifdef TARGET_ATARI
+#include <stdbool.h>
+
+// The colours as set, and whether they have changed since the screen
+// last took them (atari/video_atari.c).
+extern bool palette_changed;
+const SDL_Color *current_palette(void);
+#endif
+
 void loadPals(void);
 
 void set_palette(Palette colors, unsigned int first_color, unsigned int last_color);

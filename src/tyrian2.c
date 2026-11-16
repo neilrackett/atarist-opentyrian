@@ -557,6 +557,10 @@ void JE_main(void)
 
 start_level:
 
+#ifdef TARGET_ATARI
+	atari_frame_pace(false);  // everything from here to the next level is drawn
+#endif
+
 	keyboardClearInput();
 	mouseClearInput();
 
@@ -2048,6 +2052,12 @@ draw_player_shot_loop_end:
 	}
 	else // input handling for pausing, menu, cheats
 	{
+#ifdef TARGET_ATARI
+		// The pause and the menu draw and show the screen themselves.
+		if (keyboardHasInput() || pause_pressed || ingamemenu_pressed)
+			atari_skip_frame = false;
+#endif
+
 		// Ensure gameplay input does not affect pause or menu.
 		mouseClearInput();
 
@@ -2179,6 +2189,37 @@ draw_player_shot_loop_end:
 
 	VGAScreen = VGAScreenSeg; /* side-effect of game_screen */
 
+#ifdef TARGET_ATARI
+	// A frame that started late was not drawn and is not shown; the
+	// frame's wait decides whether the next is (atari/video_atari.c).
+	if (!playerEndLevel && !skipStarShowVGA)
+	{
+		if (!atari_frame_skipped())
+		{
+			if (starShowVGASpecialCode == 1)
+			{
+				showFlipped(VGAScreenSeg, game_screen);
+			}
+			else if (starShowVGASpecialCode == 2 && processorType >= 2)
+			{
+				showHeadlight(VGAScreenSeg, game_screen, player[0].x, player[0].y);
+			}
+			else
+			{
+				showNormal(VGAScreenSeg, game_screen);
+			}
+
+			atari_render_level_screen();
+			present_screen();
+		}
+
+		atari_frame_pace(smoothScroll != 0);
+	}
+	else
+	{
+		atari_frame_pace(false);
+	}
+#else
 	if (!playerEndLevel && !skipStarShowVGA)
 	{
 		if (starShowVGASpecialCode == 1)
@@ -2207,6 +2248,7 @@ draw_player_shot_loop_end:
 
 		present_screen();
 	}
+#endif
 
 	quitRequested = false;
 	skipStarShowVGA = false;
@@ -3056,6 +3098,10 @@ new_game:
 
 	fileClose(&shapesFile);
 
+#ifdef TARGET_ATARI
+	prepare_background_tiles();
+#endif
+
 	fileReadU8Array(&levelFile, mapBuf, 14 * 300);
 	bufLoc = 0;              /* MAP NUMBER 1 */
 	for (y = 0; y < 300; y++)
@@ -3292,7 +3338,11 @@ bool titleScreen(void)
 		while (true)
 		{
 			// Play demo after idle for 30 seconds.
+#ifdef TARGET_ATARI
+			if (SDL_GetTicks() - idleStartTick > 30000 || atari_bench_frames != 0)
+#else
 			if (SDL_GetTicks() - idleStartTick > 30000)
+#endif
 			{
 				fade_black(15);
 

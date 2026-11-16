@@ -21,6 +21,9 @@
 #include "opentyr.h"
 
 #include <stdarg.h>
+#ifdef TARGET_ATARI
+#include <mint/osbind.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -57,6 +60,20 @@ again:;
 	len = MIN(len, bufferSize - sizeof "\n");
 	strcpy(bufferPtr + len, "\n");
 
+#ifdef TARGET_ATARI
+	// The log, if there is one, and then the console: the program is
+	// about to end, so the desktop's screen comes back first, and the
+	// message waits for a key, as the desktop clears a program's screen
+	// when it ends.
+	SDL_LogCritical(SDL_LOG_CATEGORY_APPLICATION, "%s", bufferPtr);
+
+	SDL_Quit();
+
+	(void)Cconws("\r\nOpenTyrian: ");
+	(void)Cconws(bufferPtr);
+	(void)Cconws("\rPress any key.\r\n");
+	(void)Cnecin();
+#else
 	SDL_LogOutputFunction logOutput;
 	void *userdata;
 	SDL_LogGetOutputFunction(&logOutput, &userdata);
@@ -64,6 +81,7 @@ again:;
 		logOutput(userdata, SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_CRITICAL, bufferPtr);
 
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", bufferPtr, NULL);
+#endif
 
 	if (bufferPtr != buffer)
 		free(bufferPtr);

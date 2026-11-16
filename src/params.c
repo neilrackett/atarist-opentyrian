@@ -64,6 +64,11 @@ void JE_paramCheck(int argc, char *argv[])
 		{ 'r', 'r', "record",            false },
 		{ 'l', 'l', "loot",              false },
 		
+#ifdef TARGET_ATARI
+		{ 258, 0,   "bench",             true },
+		{ 259, 0,   "log",               false },
+#endif
+		
 		{ 0, 0, NULL, false }
 	};
 	
@@ -100,6 +105,10 @@ void JE_paramCheck(int argc, char *argv[])
 			logInfo("                               (1 or 2)");
 			logInfo("  -p, --net-port=PORT          Set local port to bind (default is 1333)");
 			logInfo("  -d, --net-delay=FRAMES       Set lag-compensation delay (default is 1)");
+#ifdef TARGET_ATARI
+			logInfo("  --log                        Write the log to TYRIAN.LOG");
+			logInfo("  --bench=FRAMES               Time the demo's frames and quit");
+#endif
 			exit(EXIT_SUCCESS);
 			break;
 			
@@ -214,6 +223,18 @@ void JE_paramCheck(int argc, char *argv[])
 			richMode = true;
 			break;
 			
+#ifdef TARGET_ATARI
+		case 258:
+			// Times the demo's frames and quits (atari/video_atari.c)
+			atari_bench_frames = atoi(option.arg);
+			break;
+			
+		case 259:
+			// The log, which otherwise goes nowhere, to TYRIAN.LOG
+			atari_log_to_file();
+			break;
+			
+#endif
 		default:
 			assert(false);
 			break;

@@ -69,7 +69,7 @@ static long *songPositions = NULL;
 static Uint16 songsCount = 0;
 
 #define CHANNEL_COUNT 8
-static const Sint16 *channelSamples[CHANNEL_COUNT];
+static const SoundSample *channelSamples[CHANNEL_COUNT];
 static size_t channelSampleCount[CHANNEL_COUNT] = { 0 };
 static Uint8 channelVolume[CHANNEL_COUNT];
 #define CHANNEL_VOLUME_LEVELS 8
@@ -381,7 +381,7 @@ void set_volume(Uint8 musicVolume_, Uint8 sampleVolume_)  // FKA NortSong.setVol
 	SDL_UnlockAudioDevice(audioDevice);
 }
 
-void multiSamplePlay(const Sint16 *samples, size_t sampleCount, Uint8 chan, Uint8 vol)  // FKA Player.multiSamplePlay
+void multiSamplePlay(const SoundSample *samples, size_t sampleCount, Uint8 chan, Uint8 vol)  // FKA Player.multiSamplePlay
 {
 	assert(chan < CHANNEL_COUNT);
 	assert(vol < CHANNEL_VOLUME_LEVELS);

@@ -43,6 +43,13 @@
 typedef unsigned int uint;
 typedef unsigned long ulong;
 
+#ifdef TARGET_ATARI
+#include "atari/atari.h"
+#else
+// Only the Atari build skips frames (atari/atari.h).
+#define SKIP_DRAW_IF_FRAME_SKIPPED(surface) ((void)0)
+#endif
+
 // Pascal types, yuck.
 typedef Sint32 JE_longint;
 typedef Sint16 JE_integer;

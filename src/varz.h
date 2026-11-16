@@ -115,6 +115,29 @@ typedef struct JE_SingleEnemyType JE_MultiEnemyType[100]; /* [1..100] */
 
 typedef JE_byte JE_DanCShape[24 * 28]; /* [1..(24*28) div 2] OF WORD */
 
+#ifdef TARGET_ATARI
+// What each row of a background tile with transparent pixels holds, kept
+// straight after the tile's pixels for the Atari's background blits
+// (backgrnd.c), which so test nothing a pixel: a row is skipped, copied
+// or merged under its mask.
+typedef struct
+{
+	JE_byte kind[28];      // DANC_ROW_*
+	Uint32 keep[28 * 6];   // a row's six longs: 0xFF where the tile is transparent
+} JE_DanCShapeRows;
+
+enum
+{
+	DANC_ROW_EMPTY,   // every pixel transparent
+	DANC_ROW_SOLID,   // none
+	DANC_ROW_MIXED,
+};
+
+#define DANC_SHAPE_ROWS JE_DanCShapeRows rows;
+#else
+#define DANC_SHAPE_ROWS
+#endif
+
 typedef JE_char JE_CharString[256]; /* [1..256] */
 
 typedef JE_byte JE_Map1Buffer[24 * 28 * 13 * 4]; /* [1..24*28*13*4] */
@@ -151,6 +174,7 @@ struct JE_MegaDataType2
 		JE_byte nothing[3]; /* [1..3] */
 		JE_byte fill;
 		JE_DanCShape sh;
+		DANC_SHAPE_ROWS
 	} shapes[71]; /* [0..70] */
 	JE_byte tempdat2;
 };
@@ -163,6 +187,7 @@ struct JE_MegaDataType3
 		JE_byte nothing[3]; /* [1..3] */
 		JE_byte fill;
 		JE_DanCShape sh;
+		DANC_SHAPE_ROWS
 	} shapes[70]; /* [0..69] */
 	JE_byte tempdat3;
 };

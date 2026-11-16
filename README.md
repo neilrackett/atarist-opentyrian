@@ -11,6 +11,13 @@ to fight MicroSol and save the galaxy.
 Tyrian features a story mode, one- and two-player arcade modes, and networked
 multiplayer.
 
+## Atari TT
+
+This fork builds for the Atari TT (and Falcon) with
+[STDL](https://github.com/neilrackett/atarist-stdl):
+[README-ATARI.md](README-ATARI.md) has how to build and run it, and what
+it does there.
+
 ## Downloads
 
 Download the appropriate build for your platform from the

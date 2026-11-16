@@ -34,3 +34,8 @@ tyrian.sav
 
 # Release build scripts output (make_macos.sh, make_linux.sh)
 /build/
+
+# Atari build (Makefile.atari) and its test runs (tools/atari/run.sh)
+/build-atari/
+/dist/
+/tmp/

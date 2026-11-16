@@ -28,13 +28,35 @@
 #include <assert.h>
 #include <stdlib.h>
 
+#ifndef TARGET_ATARI
 static Uint32 rgb_to_yuv(int r, int g, int b);
+#endif
 
 Palette palettes[23];
 size_t palettesCount = 0;
 
 static Palette palette;
 Uint32 rgb_palette[256], yuv_palette[256];
+
+#ifdef TARGET_ATARI
+// The colours go to the screen's own registers (atari/video_atari.c),
+// when the screen is next shown: nothing is mapped here.
+bool palette_changed = true;
+
+const SDL_Color *current_palette(void)
+{
+	return palette;
+}
+
+#define UPDATE_MAPPED_COLOR(i) (palette_changed = true)
+#else
+#define UPDATE_MAPPED_COLOR(i) \
+	do \
+	{ \
+		rgb_palette[i] = SDL_MapRGB(main_window_tex_format, palette[i].r, palette[i].g, palette[i].b); \
+		yuv_palette[i] = rgb_to_yuv(palette[i].r, palette[i].g, palette[i].b); \
+	} while (0)
+#endif
 
 Palette colors;
 
@@ -87,8 +109,7 @@ void set_palette(Palette colors, unsigned int first_color, unsigned int last_col
 	for (uint i = first_color; i <= last_color; ++i)
 	{
 		palette[i] = colors[i];
-		rgb_palette[i] = SDL_MapRGB(main_window_tex_format, palette[i].r, palette[i].g, palette[i].b);
-		yuv_palette[i] = rgb_to_yuv(palette[i].r, palette[i].g, palette[i].b);
+		UPDATE_MAPPED_COLOR(i);
 	}
 }
 
@@ -97,8 +118,7 @@ void set_colors(SDL_Color color, unsigned int first_color, unsigned int last_col
 	for (uint i = first_color; i <= last_color; ++i)
 	{
 		palette[i] = color;
-		rgb_palette[i] = SDL_MapRGB(main_window_tex_format, palette[i].r, palette[i].g, palette[i].b);
-		yuv_palette[i] = rgb_to_yuv(palette[i].r, palette[i].g, palette[i].b);
+		UPDATE_MAPPED_COLOR(i);
 	}
 }
 
@@ -138,10 +158,27 @@ void step_fade_palette(int diff[256][3], int steps, unsigned int first_color, un
 		palette[i].g += delta[1];
 		palette[i].b += delta[2];
 		
-		rgb_palette[i] = SDL_MapRGB(main_window_tex_format, palette[i].r, palette[i].g, palette[i].b);
-		yuv_palette[i] = rgb_to_yuv(palette[i].r, palette[i].g, palette[i].b);
+		UPDATE_MAPPED_COLOR(i);
 	}
 }
+
+#ifdef TARGET_ATARI
+// A fade's first step shows the screen, which may have been drawn since
+// it was last shown; the rest change its colours alone.
+#define FADE_BEGIN() bool fadeShown = false
+#define SHOW_FADE_STEP() \
+	do \
+	{ \
+		if (fadeShown) \
+			atari_show_palette(); \
+		else \
+			JE_showVGA(); \
+		fadeShown = true; \
+	} while (0)
+#else
+#define FADE_BEGIN() ((void)0)
+#define SHOW_FADE_STEP() JE_showVGA()
+#endif
 
 void fade_palette(Palette colors, int steps, unsigned int first_color, unsigned int last_color)
 {
@@ -149,6 +186,7 @@ void fade_palette(Palette colors, int steps, unsigned int first_color, unsigned 
 	
 	static int diff[256][3];
 	init_step_fade_palette(diff, colors, first_color, last_color);
+	FADE_BEGIN();
 	
 	for (; steps > 0; steps--)
 	{
@@ -156,7 +194,7 @@ void fade_palette(Palette colors, int steps, unsigned int first_color, unsigned 
 		
 		step_fade_palette(diff, steps, first_color, last_color);
 		
-		JE_showVGA();
+		SHOW_FADE_STEP();
 		
 		waitUntilElapsed();
 	}
@@ -172,6 +210,7 @@ void fade_solid(SDL_Color color, int steps, unsigned int first_color, unsigned i
 	
 	static int diff[256][3];
 	init_step_fade_solid(diff, color, first_color, last_color);
+	FADE_BEGIN();
 	
 	for (; steps > 0; steps--)
 	{
@@ -179,7 +218,7 @@ void fade_solid(SDL_Color color, int steps, unsigned int first_color, unsigned i
 		
 		step_fade_palette(diff, steps, first_color, last_color);
 		
-		JE_showVGA();
+		SHOW_FADE_STEP();
 		
 		waitUntilElapsed();
 	}
@@ -201,6 +240,7 @@ void fade_white(int steps)
 	fade_solid(white, steps, 0, 255);
 }
 
+#ifndef TARGET_ATARI
 static Uint32 rgb_to_yuv(int r, int g, int b)
 {
 	int y = (r + g + b) >> 2,
@@ -208,3 +248,4 @@ static Uint32 rgb_to_yuv(int r, int g, int b)
 	    v = 128 + ((-r + 2 * g - b) >> 3);
 	return (y << 16) + (u << 8) + v;
 }
+#endif

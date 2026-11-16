@@ -32,7 +32,7 @@
 
 JE_word frameCountMax;
 
-Sint16 *soundSamples[SOUND_COUNT] = { NULL }; /* [1..soundnum + 9] */  // FKA digiFx
+SoundSample *soundSamples[SOUND_COUNT] = { NULL }; /* [1..soundnum + 9] */  // FKA digiFx
 size_t soundSampleCount[SOUND_COUNT] = { 0 }; /* [1..soundnum + 9] */  // FKA fxSize
 
 JE_word tyrMusicVolume, fxVolume;
@@ -112,6 +112,17 @@ void delayUntilElapsed(void)
 		SDL_Delay(((Uint32)diff + half) >> 10);
 }
 
+// The frame period, fixed point UQ6.10 in milliseconds.
+Uint32 getFramePeriod(void)
+{
+	return framePeriod;
+}
+
+#ifdef TARGET_ATARI
+// The samples as they are in the file, which is what the voices play.
+typedef void SDL_AudioCVT;
+#endif
+
 static void loadSounds(size_t soundsOffset, size_t soundsCount, const char *filename, bool trim, SDL_AudioCVT *cvt)
 {
 	File file = dataFileOpen(filename, "rb");
@@ -150,7 +161,12 @@ static void loadSounds(size_t soundsOffset, size_t soundsCount, const char *file
 		maxSize = MAX(maxSize, size);
 	}
 
+#ifdef TARGET_ATARI
+	(void)cvt;
+	(void)maxSize;
+#else
 	cvt->buf = malloc(maxSize * cvt->len_mult);
+#endif
 
 	for (size_t i = 0; i < count; ++i)
 	{
@@ -166,6 +182,20 @@ static void loadSounds(size_t soundsOffset, size_t soundsCount, const char *file
 
 		fileSetPosition(&file, position);
 
+#ifdef TARGET_ATARI
+		if (size == 0)
+			continue;
+
+		soundSamples[soundsOffset + i] = malloc(size);
+		if (soundSamples[soundsOffset + i] == NULL)
+		{
+			logError("Failed to load sound %d: out of memory", (int)(soundsOffset + i));
+			continue;
+		}
+
+		fileReadExactly(&file, soundSamples[soundsOffset + i], size);
+		soundSampleCount[soundsOffset + i] = size;
+#else
 		fileReadExactly(&file, cvt->buf, size);
 		cvt->len = size;
 
@@ -178,9 +208,12 @@ static void loadSounds(size_t soundsOffset, size_t soundsCount, const char *file
 		soundSamples[soundsOffset + i] = malloc(cvt->len_cvt);
 		memcpy(soundSamples[soundsOffset + i], cvt->buf, cvt->len_cvt);
 		soundSampleCount[soundsOffset + i] = cvt->len_cvt / sizeof (Sint16);
+#endif
 	}
 
+#ifndef TARGET_ATARI
 	free(cvt->buf);
+#endif
 
 	free(positions);
 
@@ -200,6 +233,9 @@ void loadSndFile(bool xmas)
 		soundSampleCount[i] = 0;
 	}
 
+#ifdef TARGET_ATARI
+	SDL_AudioCVT *const cvtPtr = NULL;
+#else
 	// Build converter to output sample format and rate.
 	SDL_AudioCVT cvt;
 	if (SDL_BuildAudioCVT(&cvt, AUDIO_S8, 1, 11025, AUDIO_S16SYS, 1, audioSampleRate) < 0)
@@ -207,12 +243,14 @@ void loadSndFile(bool xmas)
 		logError("Failed to build audio converter: %s", SDL_GetError());
 		return;
 	}
+	SDL_AudioCVT *const cvtPtr = &cvt;
+#endif
 
 	const char *sfxFilename = "tyrian.snd";
-	loadSounds(0, SFX_COUNT, sfxFilename, false, &cvt);
+	loadSounds(0, SFX_COUNT, sfxFilename, false, cvtPtr);
 
 	const char *voiceFilename = xmas ? "voicesc.snd" : "voices.snd";
-	loadSounds(SFX_COUNT, VOICE_COUNT, voiceFilename, true, &cvt);
+	loadSounds(SFX_COUNT, VOICE_COUNT, voiceFilename, true, cvtPtr);
 }
 
 void JE_playSampleNum(JE_byte samplenum)

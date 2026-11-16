@@ -68,6 +68,10 @@ void showHeadlight(SDL_Surface *dst, SDL_Surface *src, Sint16 playerX, Sint16 pl
 void showFlipped(SDL_Surface *dst, SDL_Surface *src);
 void showNormal(SDL_Surface *dst, SDL_Surface *src);
 
+#ifdef TARGET_ATARI
+void prepare_background_tiles(void);
+#endif
+
 void initialize_starfield(void);
 void update_and_draw_starfield(SDL_Surface* surface, int move_speed);
 

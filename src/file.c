@@ -96,6 +96,10 @@ bool findDataFiles(void)
 	const char *dataDirPaths[] =
 	{
 		baseDataDirPath,
+#ifdef TARGET_ATARI
+		// TOS starts a program in its own folder
+		"data",
+#endif
 #ifdef TYRIAN_DIR
 		TYRIAN_DIR,
 #endif
@@ -172,6 +176,13 @@ static void determineUserDirPath(void)
 		free(userDirPath);
 		userDirPathLen = 0;
 	}
+
+#ifdef TARGET_ATARI
+	// Beside the program, where TOS starts it: there is no home folder.
+	userDirPath = "";
+	userDirPathLen = 0;
+	return;
+#endif
 
 	char *basePath = SDL_GetBasePath();
 	if (basePath != NULL)

@@ -22,9 +22,11 @@
 #include "mtrand.h"
 #include "opentyr.h"
 #include "swar.h"
+#include "varz.h"
 #include "video.h"
 
 #include <assert.h>
+#include <stdint.h>
 
 /*Special Background 2 and Background 3*/
 
@@ -44,6 +46,8 @@ JE_byte     smoothie_data[9]; /* [1..9] */
 
 void JE_darkenBackground(JE_word neat)  /* wild detail level */
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(VGAScreen);
+
 	Uint8 *s = VGAScreen->pixels; /* screen pointer, 8-bit specific */
 	int x, y;
 	
@@ -60,6 +64,265 @@ void JE_darkenBackground(JE_word neat)  /* wild detail level */
 	}
 }
 
+#ifdef TARGET_ATARI
+
+/*
+ * The Atari's background rows. A tile's row is 24 bytes, six longs, so
+ * the tiles are drawn a column of the screen at a time, each row of a
+ * tile as six longs: a copy for an opaque tile, and for a tile with
+ * transparent pixels what prepare_background_tiles found in the row,
+ * nothing, a copy or a merge under the row's mask. No pixel is tested as
+ * it is drawn.
+ *
+ * A 68020 moves a long wherever it lies (ATARI_68020). A 68000 faults on
+ * one at an odd address, and a row of tiles starts at any x: there the
+ * tiles' longs, which are on even addresses, are stored a byte along,
+ * each rotated to take its last byte from the next, with the row's first
+ * byte and last three stored on their own; a row with transparent
+ * pixels at an odd address goes a byte at a time.
+ */
+
+typedef Uint32 __attribute__((__may_alias__)) TileLong;
+typedef Uint16 __attribute__((__may_alias__)) TileWord;
+
+#ifdef ATARI_68020
+#define TILE_ROW_IS_ODD(p) false
+#else
+#define TILE_ROW_IS_ODD(p) (((uintptr_t)(p) & 1) != 0)
+#endif
+
+static inline void tile_row_copy(Uint8 *dst, const TileLong *s)
+{
+	TileLong *d = (TileLong *)dst;
+
+	d[0] = s[0];
+	d[1] = s[1];
+	d[2] = s[2];
+	d[3] = s[3];
+	d[4] = s[4];
+	d[5] = s[5];
+}
+
+// A long rotated a byte left: its last three bytes, then its first
+#define ROL8(v) (((v) << 8) | ((v) >> 24))
+
+// Two rotated longs' bytes 1 to 3 of the first and 0 of the second: the
+// four that follow the first's byte 0
+#define NEXT4(r0, r1) (((r0) & ~(Uint32)0xFF) | ((r1) & 0xFF))
+
+// The same onto an odd address, on a 68000
+static inline void tile_row_copy_odd(Uint8 *dst, const TileLong *s)
+{
+	TileLong *d = (TileLong *)(dst + 1);
+	Uint32 r0 = ROL8(s[0]), r1;
+
+	dst[0] = (Uint8)r0;
+
+	r1 = ROL8(s[1]);
+	d[0] = NEXT4(r0, r1);
+	r0 = ROL8(s[2]);
+	d[1] = NEXT4(r1, r0);
+	r1 = ROL8(s[3]);
+	d[2] = NEXT4(r0, r1);
+	r0 = ROL8(s[4]);
+	d[3] = NEXT4(r1, r0);
+	r1 = ROL8(s[5]);
+	d[4] = NEXT4(r0, r1);
+
+	*(TileWord *)(dst + 21) = (Uint16)(r1 >> 16);
+	dst[23] = (Uint8)(r1 >> 8);
+}
+
+// A transparent pixel is 0 in the tile, and 0xFF in keep
+static inline void tile_row_merge(Uint8 *dst, const TileLong *s, const TileLong *keep)
+{
+	TileLong *d = (TileLong *)dst;
+
+	d[0] = (d[0] & keep[0]) | s[0];
+	d[1] = (d[1] & keep[1]) | s[1];
+	d[2] = (d[2] & keep[2]) | s[2];
+	d[3] = (d[3] & keep[3]) | s[3];
+	d[4] = (d[4] & keep[4]) | s[4];
+	d[5] = (d[5] & keep[5]) | s[5];
+}
+
+static inline void tile_row_merge_bytes(Uint8 *dst, const Uint8 *s)
+{
+	for (int i = 0; i < 24; ++i)
+	{
+		if (s[i] != 0)
+			dst[i] = s[i];
+	}
+}
+
+// The rows [ty, th) of a tile row at y that are on the screen, and y
+// for the first of them.
+#define CLIP_TILE_ROWS(y, ty, th) \
+	do \
+	{ \
+		if (y < 0) \
+		{ \
+			ty = -y; \
+			y = 0; \
+		} \
+		else if (y > 184 - th) \
+		{ \
+			th = 184 - y; \
+		} \
+	} while (0)
+
+// Draw row of 12 tiles from map.
+// Each tile is 24x28 and is opaque.
+static void blitBackground1Row(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, Uint8 **map)
+{
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
+	const int dst_pitch = dst->pitch;
+
+	int ty = 0;
+	int th = 28;
+
+	CLIP_TILE_ROWS(y, ty, th);
+
+	if (ty >= th)
+		return;
+
+	Uint8 *column = (Uint8 *)dst->pixels + y * dst_pitch + x;
+	const bool odd = TILE_ROW_IS_ODD(column);
+
+	for (int ti = 0; ti < 12; ++ti, column += 24)
+	{
+		const Uint8 *data = map[ti];
+		if (data == NULL)
+			continue;
+
+		const TileLong *s = (const TileLong *)(data + ty * 24);
+		Uint8 *d = column;
+		int rows = th - ty;
+
+		if (odd)
+		{
+			do
+			{
+				tile_row_copy_odd(d, s);
+
+				s += 6;
+				d += dst_pitch;
+			} while (--rows != 0);
+		}
+		else
+		{
+			do
+			{
+				tile_row_copy(d, s);
+
+				s += 6;
+				d += dst_pitch;
+			} while (--rows != 0);
+		}
+	}
+}
+
+// Draw row of 12 tiles from map.
+// Each tile is 24x28 and can have transparent pixels.
+static void blitBackgroundRow(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, Uint8 **map)
+{
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
+	const int dst_pitch = dst->pitch;
+
+	int ty = 0;
+	int th = 28;
+
+	CLIP_TILE_ROWS(y, ty, th);
+
+	if (ty >= th)
+		return;
+
+	Uint8 *column = (Uint8 *)dst->pixels + y * dst_pitch + x;
+	const bool odd = TILE_ROW_IS_ODD(column);
+
+	for (int ti = 0; ti < 12; ++ti, column += 24)
+	{
+		const Uint8 *data = map[ti];
+
+		// Skip transparent tile.
+		if (data == NULL)
+			continue;
+
+		const JE_DanCShapeRows *tileRows = (const JE_DanCShapeRows *)(data + sizeof(JE_DanCShape));
+		const Uint8 *kind = &tileRows->kind[ty];
+		const TileLong *keep = (const TileLong *)&tileRows->keep[ty * 6];
+		const TileLong *s = (const TileLong *)(data + ty * 24);
+		Uint8 *d = column;
+		int rows = th - ty;
+
+		if (odd)
+		{
+			do
+			{
+				const Uint8 k = *kind++;
+
+				if (k == DANC_ROW_SOLID)
+					tile_row_copy_odd(d, s);
+				else if (k != DANC_ROW_EMPTY)
+					tile_row_merge_bytes(d, (const Uint8 *)s);
+
+				s += 6;
+				d += dst_pitch;
+			} while (--rows != 0);
+		}
+		else
+		{
+			do
+			{
+				const Uint8 k = *kind++;
+
+				if (k == DANC_ROW_SOLID)
+					tile_row_copy(d, s);
+				else if (k != DANC_ROW_EMPTY)
+					tile_row_merge(d, s, keep);
+
+				s += 6;
+				keep += 6;
+				d += dst_pitch;
+			} while (--rows != 0);
+		}
+	}
+}
+
+static void prepare_tile_rows(const Uint8 *sh, JE_DanCShapeRows *tileRows)
+{
+	for (int row = 0; row < 28; ++row)
+	{
+		Uint8 *keep = (Uint8 *)&tileRows->keep[row * 6];
+		int transparent = 0;
+
+		for (int i = 0; i < 24; ++i)
+		{
+			const bool clear = sh[row * 24 + i] == 0;
+
+			keep[i] = clear ? 0xFF : 0x00;
+			transparent += clear;
+		}
+
+		tileRows->kind[row] = transparent == 24 ? DANC_ROW_EMPTY :
+		                      transparent == 0 ? DANC_ROW_SOLID : DANC_ROW_MIXED;
+	}
+}
+
+// Once a level's tiles are loaded (JE_loadMap)
+void prepare_background_tiles(void)
+{
+	for (size_t i = 0; i < COUNTOF(megaData2.shapes); ++i)
+		prepare_tile_rows(megaData2.shapes[i].sh, &megaData2.shapes[i].rows);
+
+	for (size_t i = 0; i < COUNTOF(megaData3.shapes); ++i)
+		prepare_tile_rows(megaData3.shapes[i].sh, &megaData3.shapes[i].rows);
+}
+
+#else  // !TARGET_ATARI
+
 // Draw row of 12 tiles from map.
 // Each tile is 24x28 and is opaque.
 // Visible area is located at (24, 0) and is 264x184.  Tiles are drawn beyond
@@ -67,6 +330,8 @@ void JE_darkenBackground(JE_word neat)  /* wild detail level */
 // wavey smoothies.
 static void blitBackground1Row(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, Uint8 **map)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(x >= 0 && x < 24);
 	assert(y >= -28 && y < vga_height);
 
@@ -115,6 +380,8 @@ static void blitBackground1Row(SDL_Surface *dst, int_fast16_t x, int_fast16_t y,
 // wavey smoothies.
 static void blitBackgroundRow(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, Uint8 **map)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(x >= 0 && x < 24);
 	assert(y >= -28 && y < vga_height);
 
@@ -188,6 +455,8 @@ static void blitBackgroundRow(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, 
 	}
 }
 
+#endif  // !TARGET_ATARI
+
 // Draw row of 12 tiles from map with blending.
 // Each tile is 24x28 and can have transparent pixels.
 // Visible area is located at (24, 0) and is 264x184.  Tiles are drawn beyond
@@ -195,6 +464,8 @@ static void blitBackgroundRow(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, 
 // wavey smoothies.
 static void blitBackgroundRowBlend(SDL_Surface *dst, int_fast16_t x, int_fast16_t y, Uint8 **map)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(x >= 0 && x < 24);
 	assert(y >= -28 && y < vga_height);
 
@@ -399,6 +670,8 @@ void draw_background_3(SDL_Surface *surface)
 
 static void filterScreenHue(SDL_Surface *screen, Uint8 hue)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(screen);
+
 	Uint8 *screen_pixels = screen->pixels;
 	int screen_pitch = screen->pitch;
 
@@ -426,6 +699,8 @@ static void filterScreenHue(SDL_Surface *screen, Uint8 hue)
 
 static void filterScreenValue(SDL_Surface *screen, Sint8 brightness)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(screen);
+
 	Uint8 *screen_pixels = screen->pixels;
 	int screen_pitch = screen->pitch;
 
@@ -592,6 +867,8 @@ void JE_checkSmoothies(void)
 
 void lava_filter(SDL_Surface *dst, SDL_Surface *src)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(src->w == vga_width &&
 	       src->h >= vga_height &&
 	       src->format->BitsPerPixel == 8);
@@ -670,6 +947,8 @@ void lava_filter(SDL_Surface *dst, SDL_Surface *src)
 
 void water_filter(SDL_Surface *dst, SDL_Surface *src)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(src->w == vga_width &&
 	       src->h >= vga_height &&
 	       src->format->BitsPerPixel == 8);
@@ -761,6 +1040,8 @@ void water_filter(SDL_Surface *dst, SDL_Surface *src)
 
 void iced_blur_filter(SDL_Surface *dst, SDL_Surface *src)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(src->w == vga_width &&
 	       src->h >= vga_height &&
 	       src->format->BitsPerPixel == 8);
@@ -806,6 +1087,8 @@ void iced_blur_filter(SDL_Surface *dst, SDL_Surface *src)
 
 void blur_filter(SDL_Surface *dst, SDL_Surface *src)
 {
+	SKIP_DRAW_IF_FRAME_SKIPPED(dst);
+
 	assert(src->w == vga_width &&
 	       src->h >= vga_height &&
 	       src->format->BitsPerPixel == 8);

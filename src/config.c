@@ -242,7 +242,12 @@ static Uint8 inputDevice2 = 0;
 static const Uint8 defaultDosKeySettings[8] = { 72, 80, 75, 77, 57, 28, 29, 56 };  // FKA defaultKeySettings
 static Uint8 dosKeySettings[8] = { 0 };  // FKA keySettings
 
+#ifdef TARGET_ATARI
+// TOS keeps eight characters of a name
+static const char *const opentyrianConfigFilename = "opentyr.cfg";
+#else
 static const char *const opentyrianConfigFilename = "opentyrian.cfg";
+#endif
 
 static void loadOpenTyrianConfig(void)
 {
@@ -696,7 +701,13 @@ void loadConfiguration(void)
 		inputDevice_ = 0;
 		jConfigure = 0;
 		versionNum = 2;
+#ifdef TARGET_ATARI
+		// Normal detail: High adds whole-screen filters to some levels,
+		// which a 68030 has no time for.
+		processorType = 2;
+#else
 		processorType = 3;
+#endif
 		midiPort = 1;
 		soundEffects = 1;
 		gammaCorrection = 0;

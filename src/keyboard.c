@@ -31,7 +31,11 @@
 
 JE_boolean ESCPressed;
 
+#ifdef TARGET_ATARI
+bool windowHasFocus = true;
+#else
 bool windowHasFocus;
+#endif
 
 bool keysactive[SDL_NUM_SCANCODES];
 
@@ -173,14 +177,78 @@ void mouseGetRelativePosition(Sint32 *const out_x, Sint32 *const out_y)
 	mouseWindowYRelative = 0;
 }
 
+#ifdef TARGET_ATARI
+/*
+ * The level's loop reads keysactive once a frame, and a frame can take
+ * longer than a tap on a key: the press and the release then arrive in
+ * one poll, and the key was never seen down (a tap on P paused nothing).
+ * So a key released in the poll that pressed it stays down until the
+ * next poll.
+ */
+enum { TAPPED_KEYS_MAX = 8 };
+
+static SDL_Scancode keysPressedThisPoll[TAPPED_KEYS_MAX];
+static size_t keysPressedThisPollCount;
+static SDL_Scancode keysHeldOver[TAPPED_KEYS_MAX];
+static size_t keysHeldOverCount;
+
+static void tappedKeysBeginPoll(void)
+{
+	for (size_t i = 0; i < keysHeldOverCount; ++i)
+		keysactive[keysHeldOver[i]] = false;
+
+	keysHeldOverCount = 0;
+	keysPressedThisPollCount = 0;
+}
+
+static void tappedKeyPressed(SDL_Scancode scancode)
+{
+	// Down again: no longer a release to make up
+	for (size_t i = 0; i < keysHeldOverCount; ++i)
+	{
+		if (keysHeldOver[i] == scancode)
+		{
+			keysHeldOver[i] = keysHeldOver[--keysHeldOverCount];
+			break;
+		}
+	}
+
+	if (keysPressedThisPollCount < TAPPED_KEYS_MAX)
+		keysPressedThisPoll[keysPressedThisPollCount++] = scancode;
+}
+
+// Whether the release is held over to the next poll
+static bool tappedKeyReleased(SDL_Scancode scancode)
+{
+	for (size_t i = 0; i < keysPressedThisPollCount; ++i)
+	{
+		if (keysPressedThisPoll[i] == scancode)
+		{
+			if (keysHeldOverCount == TAPPED_KEYS_MAX)
+				return false;
+
+			keysHeldOver[keysHeldOverCount++] = scancode;
+			return true;
+		}
+	}
+
+	return false;
+}
+#endif
+
 void handleSdlEvents(void)
 {
 	SDL_Event ev;
+
+#ifdef TARGET_ATARI
+	tappedKeysBeginPoll();
+#endif
 
 	while (SDL_PollEvent(&ev))
 	{
 		switch (ev.type)
 		{
+#ifndef TARGET_ATARI  // one screen: no window to resize or lose focus
 			case SDL_WINDOWEVENT:
 				switch (ev.window.event)
 				{
@@ -201,6 +269,7 @@ void handleSdlEvents(void)
 					break;
 				}
 				break;
+#endif
 
 			case SDL_KEYDOWN:
 				if (ev.key.keysym.mod & KMOD_ALT &&
@@ -211,7 +280,12 @@ void handleSdlEvents(void)
 				}
 
 				if (!ev.key.repeat)
+				{
 					keysactive[ev.key.keysym.scancode] = true;
+#ifdef TARGET_ATARI
+					tappedKeyPressed(ev.key.keysym.scancode);
+#endif
+				}
 
 				for (size_t i = 0; i < COUNTOF(lordKeySyms); ++i)
 					lordKeySymsDown[i] |= ev.key.keysym.sym == lordKeySyms[i];
@@ -232,6 +306,9 @@ void handleSdlEvents(void)
 				break;
 
 			case SDL_KEYUP:
+#ifdef TARGET_ATARI
+				if (!tappedKeyReleased(ev.key.keysym.scancode))
+#endif
 				keysactive[ev.key.keysym.scancode] = false;
 
 				for (size_t i = 0; i < COUNTOF(lordKeySyms); ++i)

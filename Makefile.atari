@@ -1,0 +1,134 @@
+################################################################
+#
+# OpenTyrian for the Atari TT, Falcon and ST, on STDL's SDL2 add-on
+#
+#   make -f Makefile.atari          both programs, in dist/, with the
+#                                   game's data beside them in dist/DATA/
+#                                   when ./data is there (./get_data.sh
+#                                   fetches it)
+#   make -f Makefile.atari tt       dist/TYR_TT.TOS: a TT or a Falcon,
+#                                   68030 code (any 68020 to 68060)
+#   make -f Makefile.atari st       dist/TYR_ST.TOS: 68000 code, every
+#                                   machine, on the add-on's experimental
+#                                   build for them: an ST, an STE, a Mega
+#                                   STE, a TT, a Falcon
+#   make -f Makefile.atari clean    removes the build folder and the programs
+#
+# Run on the host, this Makefile runs itself in atarist-toolkit-docker
+# through stcmd (gcc 4.6.4, m68k-atari-mint), from the repository's root.
+# STDL is the submodule in extern/stdl, built here with the same compiler.
+# The objects go in build-atari/tt and build-atari/st, with each program
+# with its symbols beside them, for Hatari's debugger and profiler; the
+# programs themselves in dist/.
+#
+################################################################
+
+CROSS     = m68k-atari-mint-
+CC        = $(CROSS)gcc
+STRIP     = $(CROSS)strip
+STDL      = extern/stdl
+OBJROOT  ?= build-atari
+DISTDIR  ?= dist
+PROG      = TYR
+
+.DEFAULT_GOAL := all
+.PHONY: all tt st clean data
+
+ifeq ($(shell command -v $(CC) 2>/dev/null),)
+
+# Not in the toolchain container: run the build there
+export STCMD_NO_TTY = 1
+all tt st clean data:
+	stcmd make -f Makefile.atari $(MAKEOVERRIDES) $@
+
+else
+
+# The game: OpenTyrian's own sources, less the window, scaler, OPL
+# emulator and mixer modules, which the Atari layer in src/atari
+# replaces. There is no network play (WITH_NETWORK is not defined).
+NOT_ATARI = video.c video_scale.c video_scale_hqNx.c loudness.c opl.c
+GAME   = $(filter-out $(addprefix src/,$(NOT_ATARI)),$(wildcard src/*.c))
+ATARI  = src/atari/video_atari.c src/atari/sound_atari.c \
+         src/atari/sdl_atari.c
+SRCS   = $(GAME) $(ATARI)
+
+OPENTYRIAN_VERSION := $(shell (git describe --tags || git rev-parse --short HEAD) 2>/dev/null)
+
+INCLUDES = -Isrc/atari -Isrc -I$(STDL)/addons/sdl2/include/SDL2 -I$(STDL)/include
+DEFINES  = -DTARGET_ATARI -DNDEBUG -D_GNU_SOURCE \
+           $(if $(OPENTYRIAN_VERSION),'-DOPENTYRIAN_VERSION="$(OPENTYRIAN_VERSION)"')
+WARN     = -Wall -Wno-unused -Wno-missing-field-initializers \
+           -Werror=implicit-function-declaration
+# XCFLAGS: more, for an experiment (with OBJROOT and DISTDIR of its own)
+CFLAGS   = -std=gnu99 -O2 -fomit-frame-pointer $(WARN) $(DEFINES) $(INCLUDES) \
+           -MMD -MP $(XCFLAGS)
+
+# TT and Falcon: 68020 code without the FPU (a Falcon may have none),
+# linked against the 68000 libraries, which assume no FPU either.
+# ATARI_68020 says the code may do what a 68000 cannot (a long at an odd
+# address), and has the entry refuse a machine without one.
+CFLAGS_TT = $(CFLAGS) -m68020-60 -msoft-float -DATARI_68020
+LIBS_TT   = $(STDL)/libstdl-sdl2.a $(STDL)/libstdl.a
+# Every machine: 68000 code and the add-on's experimental build for it
+CFLAGS_ST = $(CFLAGS) -m68000
+LIBS_ST   = $(STDL)/libstdl-sdl2-st.a $(STDL)/libstdl.a
+
+START   = src/atari/start_atari.c
+OBJS_TT = $(SRCS:%.c=$(OBJROOT)/tt/%.o) $(START:%.c=$(OBJROOT)/tt/%.o)
+OBJS_ST = $(SRCS:%.c=$(OBJROOT)/st/%.o) $(START:%.c=$(OBJROOT)/st/%.o)
+
+STDL_SRCS = $(wildcard $(STDL)/src/*.c $(STDL)/src/*.s $(STDL)/src/*.S \
+                       $(STDL)/include/stdl/*.h $(STDL)/addons/sdl2/src/*.[chsS] \
+                       $(STDL)/addons/sdl2/include/SDL2/*.h \
+                       $(STDL)/lib/xpad/src/*.c)
+
+all: tt st data
+tt: $(DISTDIR)/$(PROG)_TT.TOS
+st: $(DISTDIR)/$(PROG)_ST.TOS
+
+$(STDL)/libstdl-sdl2.a: $(STDL_SRCS)
+	$(MAKE) -C $(STDL) libstdl-sdl2.a libstdl.a
+$(STDL)/libstdl-sdl2-st.a: $(STDL_SRCS)
+	$(MAKE) -C $(STDL) libstdl-sdl2-st.a libstdl.a
+$(STDL)/libstdl.a: $(STDL)/libstdl-sdl2.a
+
+$(OBJROOT)/tt/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_TT) -c -o $@ $<
+$(OBJROOT)/st/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS_ST) -c -o $@ $<
+
+# The entry, 68000 code in both: the TT and Falcon program checks the CPU
+# there before any of its 68020 code runs.
+$(OBJROOT)/tt/$(START:%.c=%.o): $(START)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -m68000 -DATARI_68020 -c -o $@ $<
+
+$(DISTDIR)/$(PROG)_TT.TOS: $(OBJS_TT) $(LIBS_TT)
+	@mkdir -p $(dir $@)
+	$(CC) -m68000 -o $(OBJROOT)/$(PROG)_TT.TOS $(OBJS_TT) $(LIBS_TT) -lm
+	$(STRIP) -o $@ $(OBJROOT)/$(PROG)_TT.TOS
+$(DISTDIR)/$(PROG)_ST.TOS: $(OBJS_ST) $(LIBS_ST)
+	@mkdir -p $(dir $@)
+	$(CC) -m68000 -o $(OBJROOT)/$(PROG)_ST.TOS $(OBJS_ST) $(LIBS_ST) -lm
+	$(STRIP) -o $@ $(OBJROOT)/$(PROG)_ST.TOS
+
+# The game's data beside the program, under the names TOS keeps
+data:
+	@if [ -f data/tyrian1.lvl ]; then \
+	    mkdir -p $(DISTDIR)/DATA; \
+	    for f in data/*; do \
+	        n=$$(basename "$$f" | tr a-z A-Z); \
+	        [ -f "$(DISTDIR)/DATA/$$n" ] || cp "$$f" "$(DISTDIR)/DATA/$$n"; \
+	    done; \
+	else \
+	    echo "No ./data (run ./get_data.sh): dist/ has the program alone"; \
+	fi
+
+clean:
+	rm -rf $(OBJROOT) $(DISTDIR)/$(PROG)_TT.TOS $(DISTDIR)/$(PROG)_ST.TOS
+
+-include $(OBJS_TT:.o=.d) $(OBJS_ST:.o=.d)
+
+endif

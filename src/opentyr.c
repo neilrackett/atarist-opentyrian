@@ -143,7 +143,9 @@ void setupMenu(void)
 		[MENU_SETUP] = {
 			.header = "Setup",
 			.items = {
+#ifndef TARGET_ATARI  // one screen, one mode, nothing to scale
 				{ MENU_ITEM_GRAPHICS, "Graphics...", "Change the graphics settings." },
+#endif
 				{ MENU_ITEM_SOUND, "Sound...", "Change the sound settings." },
 				{ MENU_ITEM_JUKEBOX, "Jukebox", "Listen to the music of Tyrian." },
 				// { MENU_ITEM_DESTRUCT, "Destruct", "Play a bonus mini-game." },
@@ -747,6 +749,12 @@ void setupMenu(void)
 		}
 	}
 }
+
+#ifdef TARGET_ATARI
+// The program's entry is atari/start_atari.c's, which calls this.
+int opentyrian_main(int argc, char *argv[]);
+#define main opentyrian_main
+#endif
 
 int main(int argc, char *argv[])
 {

@@ -19,6 +19,7 @@
 #ifndef LOUDNESS_H
 #define LOUDNESS_H
 
+#include "nortsong.h"
 #include "opentyr.h"
 
 extern int audioSampleRate;
@@ -37,6 +38,6 @@ void fade_song(void);
 
 void set_volume(Uint8 musicVolume, Uint8 sampleVolume);
 
-void multiSamplePlay(const Sint16 *samples, size_t sampleCount, Uint8 chan, Uint8 vol);
+void multiSamplePlay(const SoundSample *samples, size_t sampleCount, Uint8 chan, Uint8 vol);
 
 #endif /* LOUDNESS_H */

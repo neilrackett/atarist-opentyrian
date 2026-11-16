@@ -25,7 +25,15 @@
 
 extern JE_word frameCountMax;
 
-extern Sint16 *soundSamples[SOUND_COUNT];
+// A sample of a sound effect, in the format the mixer plays.
+#ifdef TARGET_ATARI
+// STDL's voices play Tyrian's own signed 8 bits at 11025 Hz.
+typedef Sint8 SoundSample;
+#else
+typedef Sint16 SoundSample;
+#endif
+
+extern SoundSample *soundSamples[SOUND_COUNT];
 extern size_t soundSampleCount[SOUND_COUNT];
 
 extern JE_word tyrMusicVolume, fxVolume;
@@ -38,6 +46,7 @@ void setFrameCount2(JE_word frameCount2);
 Uint32 getFrameCountTicks(void);
 Uint32 getFrameCount2Ticks(void);
 void delayUntilElapsed(void);
+Uint32 getFramePeriod(void);
 
 void JE_changeVolume(JE_word *music, int music_delta, JE_word *sample, int sample_delta);
 
