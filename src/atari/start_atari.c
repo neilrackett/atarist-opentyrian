@@ -28,6 +28,8 @@
 #include <mint/cookie.h>
 #include <mint/osbind.h>
 
+#include "asmsym.h"
+
 // opentyr.c's main, renamed under TARGET_ATARI
 int opentyrian_main(int argc, char *argv[]);
 
@@ -105,5 +107,30 @@ int main(int argc, char **argv)
 	if (argc <= 1 && (n = read_args_file(argc > 0 ? argv[0] : "", &argv)) > 1)
 		argc = n;
 
-	return opentyrian_main(argc, argv);
+	// MiNTLib puts the stack a multiple of 4 above the basepage, which
+	// GEMDOS places only on an even address: a stack 2 bytes off a long
+	// makes a 68030 read and write every long on it in two bus cycles.
+	// On a long, then, with the game below it (as the Doom ports' entry).
+	{
+		register int ret __asm__("d0");
+		register int a_argc __asm__("d1") = argc;
+		register char **a_argv __asm__("a0") = argv;
+
+		__asm__ __volatile__ (
+			"move.l	%%sp,%%a1		\n\t"
+			"move.l	%%sp,%%d2		\n\t"
+			"and.w	#-4,%%d2		\n\t"
+			"move.l	%%d2,%%sp		\n\t"
+			"move.l	%%a1,-(%%sp)		\n\t"   // the old stack
+			"move.l	%%a0,-(%%sp)		\n\t"
+			"move.l	%%d1,-(%%sp)		\n\t"
+			"jsr	" ASM_SYM(opentyrian_main) "	\n\t"
+			"addq.l	#8,%%sp			\n\t"
+			"move.l	(%%sp),%%sp		\n\t"
+			: "=r" (ret), "+r" (a_argc), "+r" (a_argv)
+			:
+			: "d2", "a1", "cc", "memory");
+
+		return ret;
+	}
 }

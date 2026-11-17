@@ -24,12 +24,16 @@
  * Tyrian draws into three 320x200 8-bit surfaces, and VGAScreen points
  * at whichever is to be shown. The add-on converts 8-bit textures into
  * the screen's planes, so each surface has a texture laid over its own
- * pixels, with no copy, and showing the screen is one copy of the
- * surface's texture to the renderer and a present. The game does not
- * say what it changed: every copy is of the whole screen, and the add-on
- * compares it with what the screen already has and converts only the
- * 16-pixel groups that differ (STDL_SDL2_HINT_COMPARE), so a menu costs
- * what moves on it and the game its playfield.
+ * pixels, with no copy. The game does not say what it changed, so a copy
+ * of the screen as last pushed is kept here (shown), a surface to be
+ * shown is compared with it a 16-pixel group at a time, and the bands of
+ * rows with groups that differ are copied to the renderer: a menu costs
+ * what moves on it. In a level the playfield is new in nearly every
+ * pixel of every frame, so it is pushed as it is, neither compared nor
+ * noted, and only the status displays round it are compared. (The
+ * add-on can compare for itself, STDL_SDL2_HINT_COMPARE, but then keeps
+ * a copy of every pixel pushed, compared or not: the playfield's cost a
+ * tenth of a frame.)
  *
  * The picture is Tyrian's 320x200, 1:1, centred on TT Low's 240 rows.
  * The colours go to the screen's 256 registers, so the game's fades and
@@ -87,6 +91,29 @@ enum { SCREEN_COUNT = 3 };
 static SDL_Surface *screen_surfaces[SCREEN_COUNT];
 static SDL_Texture *screen_textures[SCREEN_COUNT];
 
+// The screen as last pushed to the renderer, to compare what is shown
+// next with. The level's playfield is pushed without being noted here:
+// while shown_playfield_stale, that part is not known.
+static Uint8 *shown;
+static bool shown_playfield_stale;
+
+// The screen in groups of 16 pixels across and bands of 8 rows down: the
+// groups of each band that the screen to be shown has new
+enum
+{
+	GROUP_COUNT = vga_width / 16,
+	BAND_ROWS = 8,
+	BAND_COUNT = vga_height / BAND_ROWS,
+
+	// The level's playfield, 264x184, in whole groups and bands
+	PLAYFIELD_GROUPS = 17,
+	PLAYFIELD_ROWS = 184,
+};
+
+static Uint32 band_groups[BAND_COUNT];
+
+typedef Uint32 __attribute__((__may_alias__)) PixelLong;
+
 // When the copy of the frame being shown began (the benchmark's)
 static Uint64 show_start;
 
@@ -95,8 +122,10 @@ bool atari_skip_frame = false;
 int atari_bench_frames = 0;
 
 // At most this many frames in a row are not shown: with the game's 35
-// frames a second, at least 7 a second are.
-enum { MAX_SKIPPED_FRAMES = 4 };
+// frames a second, at least 5.8 a second are. (4 kept a TT at Hatari's
+// 16 MHz, which is how a real one plays, to 71-85% of the game's speed
+// in the first level; 5 gives 92-98%.)
+enum { MAX_SKIPPED_FRAMES = 5 };
 
 // Whether the frame being made is skipped: atari_skip_frame as the
 // frame's wait set it
@@ -131,9 +160,6 @@ static void stage_palette(void)
 
 void init_video(void)
 {
-	// Only the groups of a copy that differ from the screen are converted
-	SDL_SetHint(STDL_SDL2_HINT_COMPARE, "1");
-
 	if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0)
 	{
 		logFatal("Failed to initialize SDL video: %s", SDL_GetError());
@@ -182,6 +208,15 @@ void init_video(void)
 	}
 
 	STDL_SDL2_SetRenderPalette(renderer, screen_palette);
+
+	// The screen starts black, as the renderer's is cleared below
+	shown = calloc(vga_width, vga_height);
+
+	if (shown == NULL)
+	{
+		logFatal("Failed to create the screen's copy: out of memory");
+		exit(EXIT_FAILURE);
+	}
 
 	screen_surfaces[0] = VGAScreenSeg;
 	screen_surfaces[1] = VGAScreen2;
@@ -299,21 +334,124 @@ void JE_showVGA(void)
 	present_screen();
 }
 
-/** Copies a surface to the renderer without presenting it. */
+// Rows [y0, y1) of a surface's pixels, groups [g0, g1), against the
+// screen as shown: the groups that differ are taken into shown and
+// noted in their bands.
+static void compare_rows(const Uint8 *pixels, int pitch, int g0, int g1, int y0, int y1)
+{
+	const Uint8 *src_row = pixels + y0 * pitch + g0 * 16;
+	Uint8 *shown_row = shown + y0 * vga_width + g0 * 16;
+
+	for (int y = y0; y < y1; ++y, src_row += pitch, shown_row += vga_width)
+	{
+		const PixelLong *s = (const PixelLong *)src_row;
+		PixelLong *d = (PixelLong *)shown_row;
+		Uint32 groups = 0, bit = 1UL << g0;
+
+		for (int g = g1 - g0; g > 0; --g, s += 4, d += 4, bit += bit)
+		{
+			if (s[0] != d[0] || s[1] != d[1] || s[2] != d[2] || s[3] != d[3])
+			{
+				d[0] = s[0];
+				d[1] = s[1];
+				d[2] = s[2];
+				d[3] = s[3];
+
+				groups |= bit;
+			}
+		}
+
+		if (groups != 0)
+			band_groups[y / BAND_ROWS] |= groups;
+	}
+}
+
+// The noted groups to the renderer, from the texture over the surface
+// they were compared in: bands one under the other with the same groups
+// as one box for each run of groups, as the add-on takes fewer, taller
+// boxes faster.
+static void push_bands(SDL_Texture *texture)
+{
+	for (int b = 0; b < BAND_COUNT; )
+	{
+		const Uint32 groups = band_groups[b];
+
+		if (groups == 0)
+		{
+			++b;
+			continue;
+		}
+
+		const int b0 = b;
+
+		do
+		{
+			band_groups[b] = 0;
+			++b;
+		} while (b < BAND_COUNT && band_groups[b] == groups);
+
+		SDL_Rect rect;
+		rect.y = b0 * BAND_ROWS;
+		rect.h = (b - b0) * BAND_ROWS;
+
+		for (int g = 0; g < GROUP_COUNT; )
+		{
+			if ((groups >> g & 1) == 0)
+			{
+				++g;
+				continue;
+			}
+
+			const int g0 = g;
+
+			do
+				++g;
+			while (g < GROUP_COUNT && (groups >> g & 1) != 0);
+
+			rect.x = g0 * 16;
+			rect.w = (g - g0) * 16;
+
+			SDL_RenderCopy(renderer, texture, &rect, &rect);
+		}
+	}
+}
+
+/** Copies what a surface has new to the renderer without presenting it. */
 void scale_and_render_screen(SDL_Surface *src_surface)
 {
-	static const SDL_Rect rect = { 0, 0, vga_width, vga_height };
-
 	if (atari_bench_frames != 0)
 		show_start = SDL_GetPerformanceCounter();
 
 	for (int i = 0; i < SCREEN_COUNT; ++i)
 	{
-		if (screen_surfaces[i] == src_surface)
+		if (screen_surfaces[i] != src_surface)
+			continue;
+
+		const Uint8 *const pixels = src_surface->pixels;
+		const int pitch = src_surface->pitch;
+
+		if (shown_playfield_stale)
 		{
-			SDL_RenderCopy(renderer, screen_textures[i], &rect, &rect);
-			return;
+			// What the level last pushed there is not known: all of it
+			// is taken as new.
+			for (int y = 0; y < PLAYFIELD_ROWS; ++y)
+				memcpy(shown + y * vga_width, pixels + y * pitch, PLAYFIELD_GROUPS * 16);
+
+			for (int b = 0; b < PLAYFIELD_ROWS / BAND_ROWS; ++b)
+				band_groups[b] |= (1UL << PLAYFIELD_GROUPS) - 1;
+
+			compare_rows(pixels, pitch, PLAYFIELD_GROUPS, GROUP_COUNT, 0, PLAYFIELD_ROWS);
+			compare_rows(pixels, pitch, 0, GROUP_COUNT, PLAYFIELD_ROWS, vga_height);
+
+			shown_playfield_stale = false;
 		}
+		else
+		{
+			compare_rows(pixels, pitch, 0, GROUP_COUNT, 0, vga_height);
+		}
+
+		push_bands(screen_textures[i]);
+		return;
 	}
 
 	assert(false);
@@ -321,30 +459,28 @@ void scale_and_render_screen(SDL_Surface *src_surface)
 
 /*
  * The level's screen, VGAScreenSeg, to the renderer. Its playfield, the
- * 264x184 in the top left, is new in nearly every pixel of every frame,
- * and comparing it with the screen would cost a read of each for
- * nothing. The add-on compares only copies of whole 16-pixel groups, so
- * the playfield goes as two copies that are not, 264 pixels and the 8
- * that complete its last group (the batch makes the two halves one
- * whole group), and both are converted as they are. The status displays
- * beside and below it change now and then, and are compared.
+ * 264x184 in the top left, is new in nearly every pixel of every frame:
+ * it goes as it is, in the 17 groups it reaches into, with no compare
+ * and no copy kept. The status displays beside and below it change now
+ * and then, and are compared.
  */
 void atari_render_level_screen(void)
 {
-	static const SDL_Rect playfield = { 0, 0, 264, 184 };
-	static const SDL_Rect playfield_end = { 264, 0, 8, 184 };
-	static const SDL_Rect side = { 272, 0, 48, 184 };
-	static const SDL_Rect bottom = { 0, 184, 320, 16 };
+	static const SDL_Rect playfield = { 0, 0, PLAYFIELD_GROUPS * 16, PLAYFIELD_ROWS };
 
-	SDL_Texture *const texture = screen_textures[0];
+	const Uint8 *const pixels = VGAScreenSeg->pixels;
+	const int pitch = VGAScreenSeg->pitch;
 
 	if (atari_bench_frames != 0)
 		show_start = SDL_GetPerformanceCounter();
 
-	SDL_RenderCopy(renderer, texture, &playfield, &playfield);
-	SDL_RenderCopy(renderer, texture, &playfield_end, &playfield_end);
-	SDL_RenderCopy(renderer, texture, &side, &side);
-	SDL_RenderCopy(renderer, texture, &bottom, &bottom);
+	SDL_RenderCopy(renderer, screen_textures[0], &playfield, &playfield);
+	shown_playfield_stale = true;
+
+	compare_rows(pixels, pitch, PLAYFIELD_GROUPS, GROUP_COUNT, 0, PLAYFIELD_ROWS);
+	compare_rows(pixels, pitch, 0, GROUP_COUNT, PLAYFIELD_ROWS, vga_height);
+
+	push_bands(screen_textures[0]);
 }
 
 /** Presents what scale_and_render_screen() copied to the renderer. */
@@ -430,8 +566,17 @@ void atari_frame_pace(bool paced)
 {
 	if (atari_bench_frames != 0 && paced)
 	{
-		// A benchmark draws every frame and waits for none
+		// A benchmark draws every frame and waits for none; with a
+		// negative count it draws none, to time the game without its
+		// drawing
 		atari_bench_frame();
+
+		if (atari_bench_frames < 0)
+		{
+			atari_skip_frame = frame_skipped = true;
+			return;
+		}
+
 		paced = false;
 	}
 
@@ -543,7 +688,7 @@ __attribute__((noinline)) void atari_bench_frame(void)
 		bench_sum_time += SDL_GetPerformanceCounter() - now;
 	}
 
-	if (bench_frames++ < (unsigned long)atari_bench_frames)
+	if (bench_frames++ < (unsigned long)abs(atari_bench_frames))
 		return;
 
 	const unsigned long freq = (unsigned long)SDL_GetPerformanceFrequency();

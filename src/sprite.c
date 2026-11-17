@@ -563,6 +563,35 @@ void blit_sprite2(SDL_Surface *surface, int x, int y, Sprite2_array sprite2s, un
 	
 	const Uint8 *data = sprite2s.data + SDL_SwapLE16(((Uint16 *)sprite2s.data)[index - 1]);
 	
+#ifdef TARGET_ATARI
+	// A sprite well inside the surface's rows cannot leave its pixels:
+	// no pixel of it needs the tests below.  (These sprites are at most
+	// 28 rows; the margin is twice that.)
+	if (y > 0 && y < surface->h - 56)
+	{
+		const int next_row = VGAScreen->pitch - 12;
+
+		for (; *data != 0x0f; ++data)
+		{
+			pixels += *data & 0x0f;
+			unsigned int count = (*data & 0xf0) >> 4;
+
+			if (count == 0)
+			{
+				pixels += next_row;
+			}
+			else
+			{
+				do
+					*pixels++ = *++data;
+				while (--count);
+			}
+		}
+
+		return;
+	}
+#endif
+	
 	for (; *data != 0x0f; ++data)
 	{
 		pixels += *data & 0x0f;                   // second nibble: transparent pixel count

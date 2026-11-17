@@ -67,6 +67,11 @@ bool audio_disabled = false, music_disabled = false, samples_disabled = false;
 
 static bool audio_open = false;
 
+// The volumes as last set, which the configuration does before the
+// audio is opened
+static Uint8 musicVolume = 255;
+static Uint8 sampleVolume = 255;
+
 /*
  * Music
  */
@@ -93,6 +98,28 @@ static Uint32 tick_owed;       // ms * LDS_UPDATE_2_RATE; an update is 2000
 static Uint8 opl_level[0x16];
 static Uint8 opl_key[STDL_OPL_CHANNELS];
 static bool opl_silenced;
+
+// The channels whose instrument is noise. Tyrian's songs make their
+// hi-hats on FM with the carrier at 15 times the note's frequency, 15kHz
+// and up, under full feedback: a hiss on an OPL2, and a beep at the
+// note's own pitch, a kilohertz or two, on a chip that has only that
+// pitch to go by. Every such note in the game's 41 songs has that
+// multiplier and no other note has one above 12, so those notes are
+// not played.
+static bool opl_noise[STDL_OPL_CHANNELS];
+
+// The channel whose carrier an operator's registers belong to, or -1
+static int carrier_channel(unsigned int op)
+{
+	static const Sint8 channels[0x16] =
+	{
+		-1, -1, -1, 0, 1, 2, -1, -1,
+		-1, -1, -1, 3, 4, 5, -1, -1,
+		-1, -1, -1, 6, 7, 8,
+	};
+
+	return op < COUNTOF(channels) ? channels[op] : -1;
+}
 
 // The music volume as an attenuation of the operators' total level, in
 // its steps of 0.75 dB; 63 is silence.
@@ -123,6 +150,7 @@ void adlib_init(Bit32u samplerate)
 
 	memset(opl_level, 0, sizeof(opl_level));
 	memset(opl_key, 0, sizeof(opl_key));
+	memset(opl_noise, 0, sizeof(opl_noise));
 	opl_silenced = false;
 
 	--music_lock;
@@ -137,8 +165,22 @@ void adlib_write(Bitu idx, Bit8u val)
 		return;
 	}
 
-	if (idx >= 0xB0 && idx < 0xB0 + COUNTOF(opl_key))
+	if (idx >= 0x20 && idx < 0x20 + 0x16)
+	{
+		// The frequency multiplier
+		const int channel = carrier_channel(idx - 0x20);
+
+		if (channel >= 0)
+			opl_noise[channel] = (val & 0x0F) >= 14;
+	}
+	else if (idx >= 0xB0 && idx < 0xB0 + COUNTOF(opl_key))
+	{
+		// The key bit
+		if (opl_noise[idx - 0xB0])
+			val &= ~0x20;
+
 		opl_key[idx - 0xB0] = val;
+	}
 
 	STDL_OplWrite(idx, val);
 }
@@ -240,7 +282,18 @@ static Uint32 voice_starts;
 // A voice's volume (0 to 64) for each of Tyrian's channel volumes
 static Uint8 voice_volumes[CHANNEL_VOLUME_LEVELS];
 
-static void set_voice_volumes(Uint8 sampleVolume)
+/*
+ * The balance. Square waves on the YM2149 are far louder than 8-bit
+ * samples mixed with room for four: recorded in Hatari with both volumes
+ * as the game sets them, the music measured 5,400 RMS and the effects'
+ * loudest seconds 3,400, and on a TT the effects were hard to hear. So
+ * the music is played 6 dB down (two of the chip's volume steps) and the
+ * effects half as loud again.
+ */
+enum { MUSIC_BASE_ATTENUATION = 8 };  // steps of 0.75 dB
+enum { VOICE_LEVEL_VOLUME = 24 };     // a voice's volume for each of Tyrian's levels
+
+static void set_voice_volumes(void)
 {
 	// loudness.c's volume curve, 30 dB over 1 to 255
 	const float factor = sampleVolume == 0 ? 0 : powf(10, (255 - sampleVolume) * (-volumeRange / (20.0f * 255)));
@@ -249,18 +302,17 @@ static void set_voice_volumes(Uint8 sampleVolume)
 	{
 		// A voice at 64 is its sample halved, so that two at full
 		// volume cannot clip. Tyrian plays its effects at 2 to 5 of
-		// these 8 levels and its mixer clipped too, so the levels are
-		// doubled here: what the game plays loudest is a full voice.
-		int volume = (int)(factor * (i + 1) * (2 * 64 / CHANNEL_VOLUME_LEVELS) + 0.5f);
+		// these 8 levels, and its own mixer clipped too.
+		int volume = (int)(factor * (i + 1) * VOICE_LEVEL_VOLUME + 0.5f);
 
 		voice_volumes[i] = MIN(volume, 64);
 	}
 }
 
-static void set_music_attenuation(Uint8 musicVolume)
+static void set_music_attenuation(void)
 {
 	// 30 dB over 1 to 255 in steps of 0.75 dB
-	music_attenuation = musicVolume == 0 ? 63 : ((255 - musicVolume) * 40 + 127) / 255;
+	music_attenuation = musicVolume == 0 ? 63 : MUSIC_BASE_ATTENUATION + ((255 - musicVolume) * 40 + 127) / 255;
 }
 
 bool init_audio(void)
@@ -272,8 +324,8 @@ bool init_audio(void)
 	// but zero says there is no audio.
 	audioSampleRate = VOICE_RATE;
 
-	set_music_attenuation(255);
-	set_voice_volumes(255);
+	set_music_attenuation();
+	set_voice_volumes();
 
 	// From the main line, before the blank may write to the chip
 	// (stdl_opl.h)
@@ -462,31 +514,32 @@ void fade_song(void)  // FKA Player.selectSong($C001)
 
 void set_volume(Uint8 musicVolume_, Uint8 sampleVolume_)  // FKA NortSong.setVol and Player.setVol
 {
-	static int lastMusicVolume = -1, lastSampleVolume = -1;
-
 	if (audio_disabled)
 		return;
 
-	if (musicVolume_ != lastMusicVolume)
+	if (musicVolume_ != musicVolume)
 	{
-		lastMusicVolume = musicVolume_;
+		musicVolume = musicVolume_;
 
 		++music_lock;
 
-		set_music_attenuation(musicVolume_);
+		set_music_attenuation();
 
 		// The notes sounding take the new volume now
-		for (unsigned int op = 0; op < COUNTOF(opl_level); ++op)
-			write_level(op);
+		if (audio_open)
+		{
+			for (unsigned int op = 0; op < COUNTOF(opl_level); ++op)
+				write_level(op);
+		}
 
 		--music_lock;
 	}
 
-	if (sampleVolume_ != lastSampleVolume)
+	if (sampleVolume_ != sampleVolume)
 	{
-		lastSampleVolume = sampleVolume_;
+		sampleVolume = sampleVolume_;
 
-		set_voice_volumes(sampleVolume_);
+		set_voice_volumes();
 	}
 }
 

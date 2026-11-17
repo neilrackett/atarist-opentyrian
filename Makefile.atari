@@ -105,9 +105,38 @@ $(OBJROOT)/tt/$(START:%.c=%.o): $(START)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -m68000 -DATARI_68020 -c -o $@ $<
 
-$(DISTDIR)/$(PROG)_TT.TOS: $(OBJS_TT) $(LIBS_TT)
+# TOS loads a program on an even address, a TT's TOS 3.06 often 2 bytes
+# off a long, where every long a 68030 reads from the program's data
+# takes two bus cycles. TYR_TT.TOS then moves itself up 2 bytes
+# (src/atari/align_atari.c, the Doom ports'): it starts at
+# atari_align_entry, not the C library's _start, and everything moves but
+# that code, which so has to be the first thing in the text, ahead of the
+# C library's crt0.o. The compiler's driver links its start files before
+# anything it is given, so a specs file puts the object at the head of
+# them, and the link is checked: atari_align_front must be the text's
+# first symbol. The code reads the program's file again, by its name,
+# TYR_TT.TOS or .TTP: under another name the program runs where it is.
+ALIGN_SRC   = src/atari/align_atari.c
+ALIGN_OBJ   = $(OBJROOT)/tt/align_atari-crt0.o
+ALIGN_SPECS = $(OBJROOT)/tt/align_atari.specs
+ALIGN_ENTRY = -Wl,-e,atari_align_entry
+ALIGN_FRONT_CHECK = $(CROSS)nm -n -t d $(1) | awk \
+	'$$2 ~ /^[Tt]$$/ && !n++ { a = $$1 } \
+	 /atari_align_front$$/ { k = $$1 - a; f = 1 } \
+	 END { if (!f || k) { print "*** atari_align_front is " k " bytes into the text: it must be first"; exit 1 } }'
+
+# (and Makefile.atari, which names the program)
+$(ALIGN_OBJ): $(ALIGN_SRC) Makefile.atari
 	@mkdir -p $(dir $@)
-	$(CC) -m68000 -o $(OBJROOT)/$(PROG)_TT.TOS $(OBJS_TT) $(LIBS_TT) -lm
+	$(CC) $(CFLAGS) -m68000 '-DATARI_ALIGN_NAME="$(PROG)_TT"' -c -o $@ $<
+$(ALIGN_SPECS): $(ALIGN_OBJ)
+	printf '%%rename startfile align_startfile\n\n*startfile:\n%s %%(align_startfile)\n\n' '$<' > $@
+
+$(DISTDIR)/$(PROG)_TT.TOS: $(OBJS_TT) $(LIBS_TT) $(ALIGN_OBJ) $(ALIGN_SPECS)
+	@mkdir -p $(dir $@)
+	$(CC) -m68000 -specs=$(ALIGN_SPECS) $(ALIGN_ENTRY) \
+	    -o $(OBJROOT)/$(PROG)_TT.TOS $(OBJS_TT) $(LIBS_TT) -lm
+	@$(call ALIGN_FRONT_CHECK,$(OBJROOT)/$(PROG)_TT.TOS)
 	$(STRIP) -o $@ $(OBJROOT)/$(PROG)_TT.TOS
 $(DISTDIR)/$(PROG)_ST.TOS: $(OBJS_ST) $(LIBS_ST)
 	@mkdir -p $(dir $@)

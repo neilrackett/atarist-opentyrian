@@ -37,7 +37,7 @@ Command-line options are OpenTyrian's (`--no-sound`, `--no-joystick`,
 | Option | What it does |
 | --- | --- |
 | `--log` | what the game logs goes to `TYRIAN.LOG` beside the program, with the frames shown and the game's speed every ten seconds of a level. Without it the log goes nowhere: a TT's console is the screen |
-| `--bench=N` | the title screen goes straight to its demo, every frame of which is drawn with no wait; after N of them the program ends and says what a frame took, on the console and in `BENCH.TXT` |
+| `--bench=N` | the title screen goes straight to its demo, every frame of which is drawn with no wait; after N of them the program ends and says what a frame took, on the console and in `BENCH.TXT`. With `-N` no frame is drawn: the game's logic and sound alone |
 
 A `.TOS` started from the desktop has no command line: rename the program
 to `.TTP`, or put the options in a file `ARGS.TXT` beside it, which is
@@ -48,17 +48,18 @@ read when there are none.
 - **The screen.** Tyrian's 320x200 in 256 colours, 1:1, centred on TT
   Low's 240 rows, its palette in the screen's own 256 registers, so the
   game's fades and flashes are the hardware's. The game draws into its
-  8-bit surfaces as on a PC, and STDL converts what changed into the
-  screen's planes: in a level the playfield, new in nearly every pixel of
-  every frame, is converted as it is, and the status displays beside and
-  below it only where they changed; everywhere else the whole screen is
-  compared and what moved is converted.
+  8-bit surfaces as on a PC, and STDL converts what is pushed to it into
+  the screen's planes. The port keeps a copy of the screen as pushed and
+  pushes the 16-pixel groups that differ, so a menu costs what moves on
+  it; in a level the playfield, new in nearly every pixel of every
+  frame, is pushed as it is, and only the status displays beside and
+  below it are compared.
 - **Game speed.** Tyrian runs its logic once a frame, 35 frames a second
   at Normal speed, and draws as it goes. A TT cannot draw and convert 35
   frames a second, so a frame that starts late is not drawn or shown: its
   logic runs, the backgrounds and sprites return at once, and the next
   frame catches up. The game keeps its speed and shows as many frames as
-  the machine has time for, at least one in five; a machine too slow even
+  the machine has time for, at least one in six; a machine too slow even
   for that runs the game slow.
 - **Detail.** Normal by default (High adds whole-screen filters to some
   levels). The in-game menu (Esc) changes it, with the game speed.
@@ -66,12 +67,20 @@ read when there are none.
   player writes OPL2 (AdLib) registers, and STDL plays each as notes on
   the YM2149: a three-voice square-wave cover of the FM music. It runs
   from the vertical blank, so it keeps its tempo however slowly the
-  frames come.
+  frames come. The songs' hi-hats are not played: on FM they are a hiss
+  (a carrier at 15 times the note), and on the YM each came out as a beep
+  at the note's own pitch, a kilohertz or two, several a second.
 - **Sound effects** play on the DMA sound, on STDL's four voices, mixed
   from the vertical blank. Tyrian's samples are signed 8 bits at 11025 Hz
   and are played as they are loaded. Tyrian's eight channels share the
   four voices: a channel cuts off its own last sound, and otherwise takes
   a free voice or the one that started longest ago.
+- **The balance.** Square waves on the YM are far louder than 8-bit
+  samples mixed with room for four, so the music is played 6 dB down and
+  the effects half as loud again as Tyrian's own levels: in Hatari's
+  recordings the music then measures 2,700 RMS and the effects' loudest
+  seconds 4,400 (5,400 and 3,400 before). The game's two volume settings
+  (Setup, or the in-game menu) move each from there.
 - **Controls**: the keyboard (arrows, Space to fire, Return to change the
   rear weapon's mode, Control and Alternate for the sidekicks, P to pause,
   Esc for the menu), the mouse, and the joystick port or an
@@ -117,7 +126,8 @@ under `TARGET_ATARI`, which only `Makefile.atari` defines, or in
 | `src/atari/video_atari.c` | `video.c`'s interface on the add-on: a texture over each of the game's three surfaces, the palette, the level's screen push, the frame pacing and skipping, the benchmark |
 | `src/atari/sound_atari.c` | `loudness.c`'s and `opl.c`'s interfaces: the Loudness player's register writes to `STDL_OplWrite`, its updates from the vertical blank, and the effects on STDL's voices |
 | `src/atari/sdl_atari.c` | the SDL2 calls the game uses that the add-on leaves out (scancode names, `SDL_strlcpy`), and C99's float maths, which MiNTLib's libm lacks |
-| `src/atari/start_atari.c` | the programs' entry, 68000 code in both: `TYR_TT.TOS`'s CPU check, and `ARGS.TXT` |
+| `src/atari/start_atari.c` | the programs' entry, 68000 code in both: `TYR_TT.TOS`'s CPU check, `ARGS.TXT`, and the stack on a long |
+| `src/atari/align_atari.c` | `TYR_TT.TOS` moved onto a long when TOS loads it 2 bytes off one (the Doom ports' code; it reads the program's file again by its name, so under another name the program runs where it is) |
 | `src/atari/atari.h` | what the game's own sources see of all that, through `opentyr.h` |
 
 The game's own sources that differ under `TARGET_ATARI`:
@@ -148,46 +158,52 @@ The game's own sources that differ under `TARGET_ATARI`:
 ## Speed
 
 Hatari 2.6.1, cycle-exact, the first level's demo with every frame drawn
-(`--bench=300`; 60 on a Mega STE, 30 on an ST):
+(`--bench=300`; 150 on a Falcon, 60 on a Mega STE, 30 on an ST):
 
 | | ms a frame | of it showing the screen |
 | --- | --- | --- |
-| `TYR_TT.TOS`, TT (TOS 3.06, 2 MB + 4 MB of TT-RAM) | 59.7 | 33.4 |
-| `TYR_TT.TOS`, TT with 4 MB of ST-RAM alone | 72.8 | 39.6 |
-| `TYR_TT.TOS`, Falcon (EmuTOS, VGA) | 157.2 | 84.9 |
-| `TYR_ST.TOS`, that TT | 67.4 | 35.4 |
-| `TYR_ST.TOS`, Mega STE (TOS 2.06, 16 MHz with its cache) | 740 | 449 |
-| `TYR_ST.TOS`, Mega STE, `--no-sound` | 604 | 367 |
-| `TYR_ST.TOS`, ST (TOS 1.04, 8 MHz) | 1,586 | 928 |
+| `TYR_TT.TOS`, TT (TOS 3.06, 2 MB + 4 MB of TT-RAM) | 49.7 | 25.3 |
+| `TYR_TT.TOS`, that TT with Hatari's CPU clock at 16 MHz | 105.4 | 53.8 |
+| `TYR_TT.TOS`, TT with 4 MB of ST-RAM alone | 62.0 | 26.3 |
+| `TYR_TT.TOS`, Falcon (EmuTOS, VGA) | 125.6 | 54.2 |
+| `TYR_ST.TOS`, that TT | 54.7 | 24.8 |
+| `TYR_ST.TOS`, Mega STE (TOS 2.06, 16 MHz with its cache) | 715 | 425 |
+| `TYR_ST.TOS`, ST (TOS 1.04, 8 MHz), before the changes below | 1,586 | 928 |
 
-In play on that TT, with frames skipped as above, `TYR_TT.TOS` shows the
-first level at 10 to 17 frames a second, fewer where more is on screen,
-with the game at full speed throughout.
+**A real TT plays about as Hatari's TT does with its CPU clock at 16 MHz**
+(`MACHINE=tt16` in `tools/atari/run.sh`), not as at its default 32: that
+is how the first build felt on the machine, and that row is the one to
+measure against. In play there, with frames skipped as above, the first
+level's demo shows 5.4 to 7.7 frames a second with the game at 92 to 98%
+of its speed; at 32 MHz, 16 to 19 a second at full speed.
 
-On the Mega STE `TYR_ST.TOS` shows 0.8 to 0.9 frames a second with the
-game at 12 to 13% of its speed: a frame that is not drawn still takes
-three times a frame's 29 ms there, so skipping cannot keep the game's
-speed. Its picture is STDL's 16 colours, made from the colours on
-screen.
+Against the first build, at 16 MHz: a drawn frame took 128 ms and the
+demo showed 4.9 to 6.3 frames a second at 71 to 85% speed. What changed:
 
-These are the emulator's figures. STDL's measurements put a real TT at
-2.3 times Hatari's time over the same code, and three to four times over
-copies into ST-RAM, which is where the screen's conversion writes, so
-expect a real TT to show a third of those frames or fewer; the game
-keeps its speed down to 7 frames a second shown. No real machine has run
-either program yet.
+- the port's own compare of what it pushes, in place of the add-on's
+  (`STDL_SDL2_HINT_COMPARE`), which kept a copy of every pixel pushed,
+  the playfield's too: 128 ms to 107 with the next;
+- the commonest sprite blit with no bounds test a pixel where the sprite
+  is well inside the screen;
+- up to five frames in a row not shown, where it was four: the game's
+  speed for a sixth fewer frames;
+- the program moved onto a long when TOS loads it 2 bytes off one, and
+  its stack put on one (`align_atari.c`, the Doom ports'): 0.7% in
+  Hatari, where the Doom ports measured two to three times Hatari's gain
+  on a real TT.
 
-Where a frame's time goes (the same demo, profiled):
+A frame that is not drawn costs 10 ms at 16 MHz (`--bench=-600`): the
+level's own loop a quarter of it, the effects' mixing 8%, the music 4%.
+A drawn frame's 105 ms is about 37% the conversion to planes, which is
+STDL's assembler and is the same work every frame; 13% the background
+layers; 9% the playfield's copy to the screen surface; the rest the
+sprites, the game and the sound. `-O3` changed neither figure.
 
-- `TYR_TT.TOS` on the TT: the conversion to planes 33%, the background
-  layers 12%, copying the playfield to the screen surface and to the
-  add-on's copy of the screen 12%, sprites 9%, the brightness filter 5%,
-  the music about 2%.
-- `TYR_ST.TOS` on the Mega STE (the level's first 40 frames, where the
-  brightness filter runs on every one): the conversion 22%, the add-on's
-  copy of the screen and its note of the colours 13%, the brightness
-  filter 12%, the music 13%, the background layers 11%, memory copies of the
-  playfield 7%.
+On the Mega STE `TYR_ST.TOS` shows under a frame a second with the game
+at 12 to 13% of its speed (measured before these changes): a frame that
+is not drawn still takes three times a frame's 29 ms there, so skipping
+cannot keep the game's speed. Its picture is STDL's 16 colours, made
+from the colours on screen.
 
 ## Testing
 
@@ -195,8 +211,8 @@ Where a frame's time goes (the same demo, profiled):
 `TYR_ST.TOS` on a machine with a 68000) under Hatari with no window,
 from a hard disk folder of its own (`tmp/atari/NAME/`), and plays a
 script of key presses, waits, screenshots and sound recording against
-it; its header has the commands and the machines (`MACHINE=tt`, `tt4`,
-`falcon`, `megaste`, `ste`, `st`). Examples:
+it; its header has the commands and the machines (`MACHINE=tt`, `tt16`,
+`tt4`, `falcon`, `megaste`, `ste`, `st`). Examples:
 
     # the benchmark
     ARGS="--bench=300" tools/atari/run.sh bench "waitfile bench: BENCH.TXT"
@@ -205,6 +221,10 @@ it; its header has the commands and the machines (`MACHINE=tt`, `tt4`,
     PROG=build-atari/TYR_TT.TOS ARGS="--bench=150" \
         tools/atari/run.sh prof "sleep 6;prof _atari_bench_frame _exit;waitexit"
     tools/atari/profagg.py tmp/atari/prof/profile.txt
+
+    # 500 frames of the demo as played at a real TT's pace, skipped ones too
+    MACHINE=tt16 PROG=build-atari/TYR_TT.TOS FF=off tools/atari/run.sh profplay \
+        "sleep 14;prof _atari_frame_pace _atari_frame_pace 500;waitexit"
 
     # a new game, in real time, with the log
     ARGS="--log" FF=off tools/atari/run.sh play "sleep 22;key 0x1c;sleep 2;key 0x1c;..."
@@ -233,8 +253,12 @@ What has been checked, all in Hatari:
   2.32): the player's position and velocity every 20 frames, the same on
   both for the 360 frames compared, with every frame drawn and again
   with frames skipped;
-- sound present throughout a recording of the title music and a level
-  with effects (levels measured, not listened to);
+- sound: recordings of a level with the music alone and the effects
+  alone, for their levels; the hi-hats' notes found by running the
+  game's player over all 41 songs on the host (5,396 notes in a minute
+  of each, every one with a carrier multiplier of 15 and no other note
+  with one above 12). On a real TT the music was reported good but for
+  those beeps, and the effects too quiet, before these changes;
 - a Falcon and a TT without TT-RAM run `TYR_TT.TOS`; an STE gets its
   message;
 - `TYR_ST.TOS` draws what `TYR_TT.TOS` does (the benchmark's sum, 300
