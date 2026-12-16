@@ -64,11 +64,15 @@ read when there are none.
 - **Detail.** Normal by default (High adds whole-screen filters to some
   levels). The in-game menu (Esc) changes it, with the game speed.
 - **Music** is Tyrian's own Loudness music, its player unchanged. The
-  player writes OPL2 (AdLib) registers, and STDL plays each as notes on
-  the YM2149: a three-voice square-wave cover of the FM music. It runs
-  from the vertical blank, so it keeps its tempo however slowly the
-  frames come. The songs' hi-hats are not played: on FM they are a hiss
-  (a carrier at 15 times the note), and on the YM each came out as a beep
+  player writes OPL2 (AdLib) registers. With
+  [MD/SideBlaster](https://neilrackett.com/atarist/md-sideblaster) on a
+  SidecarTridge Multi-device, they go to its real OPL, and the music is
+  the FM music as on a PC with an AdLib, mixed into the effects' DMA
+  sound. Without it, STDL plays each as notes on the YM2149: a
+  three-voice square-wave cover of the FM music. It runs from the
+  vertical blank, so it keeps its tempo however slowly the frames come.
+  On the YM the songs' hi-hats are not played: on FM they are a hiss (a
+  carrier at 15 times the note), and on the YM each came out as a beep
   at the note's own pitch, a kilohertz or two, several a second.
 - **Sound effects** play on the DMA sound, on STDL's four voices, mixed
   from the vertical blank. Tyrian's samples are signed 8 bits at 11025 Hz
@@ -79,8 +83,13 @@ read when there are none.
   samples mixed with room for four, so the music is played 6 dB down and
   the effects half as loud again as Tyrian's own levels: in Hatari's
   recordings the music then measures 2,700 RMS and the effects' loudest
-  seconds 4,400 (5,400 and 3,400 before). The game's two volume settings
-  (Setup, or the in-game menu) move each from there.
+  seconds 4,400 (5,400 and 3,400 before). On MD/SideBlaster's FM it is
+  the other way round: its mix of Tyrian's songs is quiet, and STDL plays
+  it no louder than a full voice. So the carriers are played 6 dB up, as
+  the PC build doubles its emulator's output, and the effects at Tyrian's
+  own levels. In EmuMD the demo's music then measures 830 RMS and the
+  effects' loudest seconds 1,400 to 1,800. The game's two volume
+  settings (Setup, or the in-game menu) move each from there.
 - **Controls**: the keyboard (arrows, Space to fire, Return to change the
   rear weapon's mode, Control and Alternate for the sidekicks, P to pause,
   Esc for the menu), the mouse, and the joystick port or an
@@ -124,7 +133,7 @@ under `TARGET_ATARI`, which only `Makefile.atari` defines, or in
 | File | What it is |
 | --- | --- |
 | `src/atari/video_atari.c` | `video.c`'s interface on the add-on: a texture over each of the game's three surfaces, the palette, the level's screen push, the frame pacing and skipping, the benchmark |
-| `src/atari/sound_atari.c` | `loudness.c`'s and `opl.c`'s interfaces: the Loudness player's register writes to `STDL_OplWrite`, its updates from the vertical blank, and the effects on STDL's voices |
+| `src/atari/sound_atari.c` | `loudness.c`'s and `opl.c`'s interfaces: the Loudness player's register writes to `STDL_OplWrite` (MD/SideBlaster's OPL, or the YM), its updates from the vertical blank an `STDL_OplDelay` apart, and the effects on STDL's voices |
 | `src/atari/sdl_atari.c` | the SDL2 calls the game uses that the add-on leaves out (scancode names, `SDL_strlcpy`), and C99's float maths, which MiNTLib's libm lacks |
 | `src/atari/start_atari.c` | the programs' entry, 68000 code in both: `TYR_TT.TOS`'s CPU check, `ARGS.TXT`, and the stack on a long |
 | `src/atari/align_atari.c` | `TYR_TT.TOS` moved onto a long when TOS loads it 2 bytes off one (the Doom ports' code; it reads the program's file again by its name, so under another name the program runs where it is) |
@@ -259,6 +268,15 @@ What has been checked, all in Hatari:
   of each, every one with a carrier multiplier of 15 and no other note
   with one above 12). On a real TT the music was reported good but for
   those beeps, and the effects too quiet, before these changes;
+- MD/SideBlaster's FM (2026-12-16, STDL v1.42.0): `TYR_TT.TOS` on a TT
+  in [EmuMD](https://neilrackett.com/atarist/emumd), which runs the
+  Multi-device's firmware beside Hatari. The title's and the demo's music
+  recorded alone and the demo's effects alone, for the balance, and the
+  YM's music in plain Hatari as before. EmuMD's command: from
+  md-sideblaster, `emu/emumd/tools/mdfw run --harddrive DIR --machine tt
+  -O pads=$PWD/emu/pads.txt -- --fast-forward off ...` with a copy of
+  `dist/` as DIR and `--no-xmas` in its `ARGS.TXT` in December. Not yet
+  heard on hardware;
 - a Falcon and a TT without TT-RAM run `TYR_TT.TOS`; an STE gets its
   message;
 - `TYR_ST.TOS` draws what `TYR_TT.TOS` does (the benchmark's sum, 300

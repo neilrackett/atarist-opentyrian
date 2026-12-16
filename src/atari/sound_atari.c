@@ -22,13 +22,16 @@
  * an FM emulator nor a mixing callback, which a 68030 has no time for.
  *
  * Music. The Loudness player (lds_play.c) is unchanged: it writes OPL2
- * registers, and here each write goes to STDL_OplWrite, which keeps the
- * OPL2's nine channels and plays them as notes on the YM2149, a
- * three-voice square-wave cover of the FM music. The player's 69.5
- * updates a second are run from the vertical blank on STDL's clock, so
- * the music keeps its tempo however slowly the frames come. The main
- * line keeps the blank's tick out while it changes the song, by a count
- * the tick checks; a tick it skips is made up at the next.
+ * registers, and here each write goes to STDL_OplWrite. With
+ * MD/SideBlaster on the cartridge port that is a real OPL, and the music
+ * is the FM music, mixed into the effects' voices; without it STDL keeps
+ * the OPL2's nine channels and plays them as notes on the YM2149, a
+ * three-voice square-wave cover. The player's 69.5 updates a second are
+ * run from the vertical blank on STDL's clock, so the music keeps its
+ * tempo however slowly the frames come, and each is an STDL_OplDelay
+ * apart, so a real OPL plays them evenly spaced. The main line keeps the
+ * blank's tick out while it changes the song, by a count the tick
+ * checks; a tick it skips is made up at the next.
  *
  * Effects. Tyrian's samples are signed 8 bits at 11025Hz, which is what
  * STDL's voices play: four of them, mixed into the DMA sound from the
@@ -92,6 +95,13 @@ static bool tick_installed;
 static Uint32 tick_last;       // STDL's clock at the last tick, ms
 static Uint32 tick_owed;       // ms * LDS_UPDATE_2_RATE; an update is 2000
 
+// us * LDS_UPDATE_2_RATE owed to STDL_OplDelay: an update is
+// 2,000,000 / 139 us, 14388 and the remainder carried
+static Uint32 update_us_owed;
+
+// The writes reach a real OPL (MD/SideBlaster), not the YM's cover
+static bool opl_fm;
+
 // The OPL2's registers as the player wrote them: the operators' levels,
 // which the music volume is added to on the way to the chip, and the
 // channels' key bits, which stopping the song takes away.
@@ -104,8 +114,8 @@ static bool opl_silenced;
 // and up, under full feedback: a hiss on an OPL2, and a beep at the
 // note's own pitch, a kilohertz or two, on a chip that has only that
 // pitch to go by. Every such note in the game's 41 songs has that
-// multiplier and no other note has one above 12, so those notes are
-// not played.
+// multiplier and no other note has one above 12, so on the YM those
+// notes are not played. A real OPL plays them.
 static bool opl_noise[STDL_OPL_CHANNELS];
 
 // The channel whose carrier an operator's registers belong to, or -1
@@ -121,17 +131,29 @@ static int carrier_channel(unsigned int op)
 	return op < COUNTOF(channels) ? channels[op] : -1;
 }
 
-// The music volume as an attenuation of the operators' total level, in
-// its steps of 0.75 dB; 63 is silence.
+// The music volume on the YM, as an attenuation of the operators' total
+// level, in its steps of 0.75 dB; 63 is silence. A real OPL's volume is
+// its mix's (STDL_OplVolume): attenuating the modulators too would
+// change the sound, not just its level.
 static Uint8 music_attenuation;
 
 static const float volumeRange = 30.0f;  // dB, as loudness.c's
 
+// A real OPL's carriers made 6 dB louder, as the PC build doubles its
+// emulator's output ("too quiet", loudness.c): MD/SideBlaster's mix of
+// Tyrian's songs is as quiet, and STDL_OplVolume goes no louder than a
+// voice. A carrier's level is its output's alone, so the sound is the
+// same; one already within 6 dB of full is played at full, and a silent
+// one stays silent.
+enum { MUSIC_FM_BOOST = 8 };  // steps of 0.75 dB
+
 static void write_level(unsigned int op)
 {
 	const Uint8 val = opl_level[op];
-	unsigned int level = (val & 0x3F) + music_attenuation;
+	int level = (val & 0x3F) + music_attenuation;
 
+	if (opl_fm && carrier_channel(op) >= 0 && level < 0x3F)
+		level = level > MUSIC_FM_BOOST ? level - MUSIC_FM_BOOST : 0;
 	if (level > 0x3F)
 		level = 0x3F;
 
@@ -147,6 +169,7 @@ void adlib_init(Bit32u samplerate)
 	++music_lock;
 
 	STDL_OplReset();
+	opl_fm = STDL_OplIsFM() != 0;
 
 	memset(opl_level, 0, sizeof(opl_level));
 	memset(opl_key, 0, sizeof(opl_key));
@@ -176,7 +199,7 @@ void adlib_write(Bitu idx, Bit8u val)
 	else if (idx >= 0xB0 && idx < 0xB0 + COUNTOF(opl_key))
 	{
 		// The key bit
-		if (opl_noise[idx - 0xB0])
+		if (opl_noise[idx - 0xB0] && !opl_fm)
 			val &= ~0x20;
 
 		opl_key[idx - 0xB0] = val;
@@ -222,6 +245,10 @@ static void music_tick(void)
 	for (int i = 0; i < MAX_UPDATES_PER_TICK && tick_owed >= 2000; ++i)
 	{
 		tick_owed -= 2000;
+
+		update_us_owed += 2000000;
+		STDL_OplDelay(update_us_owed / LDS_UPDATE_2_RATE);
+		update_us_owed %= LDS_UPDATE_2_RATE;
 
 		lds_update();
 	}
@@ -293,24 +320,48 @@ static Uint8 voice_volumes[CHANNEL_VOLUME_LEVELS];
 enum { MUSIC_BASE_ATTENUATION = 8 };  // steps of 0.75 dB
 enum { VOICE_LEVEL_VOLUME = 24 };     // a voice's volume for each of Tyrian's levels
 
+/*
+ * With a real OPL the effects are Tyrian's own levels again, (level + 1)
+ * eighths of a voice's full volume, as loudness.c mixes them: in EmuMD
+ * the demo's music then measures 830 RMS and the effects' loudest
+ * seconds 1,400 to 1,800, the music 6 dB under them, much as the YM's
+ * sits 4 dB under its own (and the whole a third as loud).
+ */
+enum { VOICE_LEVEL_VOLUME_FM = 8 };
+
+// loudness.c's volume curve, 30 dB over 1 to 255
+static float volume_factor(Uint8 volume)
+{
+	return volume == 0 ? 0 : powf(10, (255 - volume) * (-volumeRange / (20.0f * 255)));
+}
+
 static void set_voice_volumes(void)
 {
-	// loudness.c's volume curve, 30 dB over 1 to 255
-	const float factor = sampleVolume == 0 ? 0 : powf(10, (255 - sampleVolume) * (-volumeRange / (20.0f * 255)));
+	const float factor = volume_factor(sampleVolume);
 
 	for (int i = 0; i < CHANNEL_VOLUME_LEVELS; ++i)
 	{
 		// A voice at 64 is its sample halved, so that two at full
 		// volume cannot clip. Tyrian plays its effects at 2 to 5 of
 		// these 8 levels, and its own mixer clipped too.
-		int volume = (int)(factor * (i + 1) * VOICE_LEVEL_VOLUME + 0.5f);
+		int volume = (int)(factor * (i + 1) * (opl_fm ? VOICE_LEVEL_VOLUME_FM : VOICE_LEVEL_VOLUME) + 0.5f);
 
 		voice_volumes[i] = MIN(volume, 64);
 	}
 }
 
+// A real OPL's mix as loud as a voice at this (of 64) at full music
+// volume
+enum { MUSIC_FM_VOLUME = 64 };
+
 static void set_music_attenuation(void)
 {
+	if (opl_fm)
+	{
+		STDL_OplVolume((int)(volume_factor(musicVolume) * MUSIC_FM_VOLUME + 0.5f));
+		return;
+	}
+
 	// 30 dB over 1 to 255 in steps of 0.75 dB
 	music_attenuation = musicVolume == 0 ? 63 : MUSIC_BASE_ATTENUATION + ((255 - musicVolume) * 40 + 127) / 255;
 }
@@ -324,12 +375,12 @@ bool init_audio(void)
 	// but zero says there is no audio.
 	audioSampleRate = VOICE_RATE;
 
+	// From the main line, before the blank may write to the chip
+	// (stdl_opl.h). It finds whether the chip is a real OPL, which both
+	// volumes go by.
+	adlib_init(audioSampleRate);
 	set_music_attenuation();
 	set_voice_volumes();
-
-	// From the main line, before the blank may write to the chip
-	// (stdl_opl.h)
-	adlib_init(audioSampleRate);
 
 	music_lock = 0;
 	tick_owed = 0;
