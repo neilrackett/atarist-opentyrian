@@ -9,6 +9,9 @@ tyrian.sav
 *~
 *.swp
 
+# macOS Finder
+.DS_Store
+
 # Make build output
 /obj/
 /src/*.gch
